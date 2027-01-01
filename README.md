@@ -153,6 +153,8 @@ ORDER BY current_sales DESC
 
 Server email dibaca dari connection Airflow `smtp_default`, termasuk alamat pengirimnya (`from_email`). Password disimpan di connection itu, bukan di tabel atau config.
 
+Untuk port 465 (SSL sejak awal), centang **Disable TLS** di connection, karena pilihan itu hanya mematikan STARTTLS. Untuk port 587 (STARTTLS), centang **Disable SSL**. Keduanya tetap terenkripsi.
+
 ## Isi repository
 
 | File | Isi |
@@ -197,6 +199,7 @@ Project sandbox belum memakai billing, sehingga Dataform tidak bisa `INSERT` ke 
 - Setiap tag mendapat task tambahan `log` yang menulis log `Done` setelah Dataform selesai.
 
 Email juga tidak dikirim dari laptop, tetapi disimpan di folder `email_preview/`.
+Untuk mengirim sungguhan, buat connection `smtp_default`, lalu jalankan `SOPHIA_EMAIL_PREVIEW_DIR= bash scripts/airflow.sh standalone`.
 
 Jangan aktifkan `SOPHIA_SIMULATE_LOG` di production, karena tabel akan dianggap siap padahal belum tentu.
 
