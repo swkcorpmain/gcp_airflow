@@ -1,6 +1,7 @@
 """Turns control table rows into jobs, and jobs into DAG files. No Airflow or GCP access here."""
 import json
 import re
+from datetime import datetime
 from pprint import pformat
 
 from croniter import croniter
@@ -29,15 +30,25 @@ def parse_dependencies(text):
     return sorted(keys)
 
 
+def pick_cron(name, rows):
+    """Return the job's cron. Rows that differ only in time of day use the earliest one."""
+    crons = sorted({" ".join((row["cron_value"] or "").split()) for row in rows})
+    for cron in crons:
+        if len(cron.split()) != 5 or not croniter.is_valid(cron):
+            raise ValueError(f"cron_value {cron!r} is not valid")
+    # Daily against monthly has no earliest: the daily tags would silently run once a month.
+    if len({tuple(cron.split()[2:]) for cron in crons}) > 1:
+        raise ValueError(f"rows of one job run on different days: {crons}")
+    earliest = min(crons, key=lambda cron: croniter(cron, datetime(2025, 12, 31, 23, 59)).get_next(datetime))
+    if len(crons) > 1:
+        print(f"WARNING {name}: different cron_value {crons}, using the earliest: {earliest}")
+    return earliest
+
+
 def _build_job(name, rows):
     if not NAME.fullmatch(name) or name == GENERATOR_DAG_ID:
         raise ValueError(f"job {name!r} cannot be used as a DAG name")
-    crons = {" ".join((row["cron_value"] or "").split()) for row in rows}
-    if len(crons) > 1:
-        raise ValueError(f"rows of one job have different cron_value: {sorted(crons)}")
-    cron = crons.pop()
-    if len(cron.split()) != 5 or not croniter.is_valid(cron):
-        raise ValueError(f"cron_value {cron!r} is not valid")
+    cron = pick_cron(name, rows)
 
     steps, labels = {}, {"sophia"}
     for row in rows:

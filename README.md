@@ -40,7 +40,7 @@ Garis putus-putus adalah tanggung jawab proses Dataform, bukan SOPHIA. Di develo
 |---|---|
 | `job` | Nama DAG. Baris dengan `job` yang sama digabung menjadi satu DAG |
 | `tag` | Tag Dataform yang dijalankan. Satu DAG bisa berisi beberapa tag |
-| `cron_value` | Jadwal, 5 kolom, dalam WIB |
+| `cron_value` | Jadwal, 5 kolom, dalam WIB. Kalau jamnya berbeda dalam satu job, semua tag memakai jam paling awal dan generator mencatat `WARNING` di log-nya |
 | `table_dependencies` | Tabel yang harus selesai dulu, misalnya `[{"dataset":"db_sandbox","table":"br_aw_customer"}]`. `[]` berarti langsung jalan |
 | `is_on_prod` | Hanya baris `TRUE` yang dibuatkan DAG |
 | `table_level`, `dataset_tag`, `env` | Label DAG di UI Airflow |
@@ -55,7 +55,7 @@ Akibat perubahan di tabel:
 | Baris berubah | File ditulis ulang |
 | Baris dihapus atau `is_on_prod = FALSE` | File dihapus |
 | Tidak ada perubahan | File tidak disentuh |
-| Baris salah (cron, JSON, nama, atau cron berbeda dalam satu job) | Job itu ditolak dan file lamanya tetap dipakai. Job lain tetap diproses, lalu generator berstatus gagal dan menyebut penyebabnya |
+| Baris salah (cron, JSON, nama, atau pola hari yang berbeda dalam satu job, misalnya harian dan bulanan) | Job itu ditolak dan file lamanya tetap dipakai. Job lain tetap diproses, lalu generator berstatus gagal dan menyebut penyebabnya |
 | Tidak ada satu pun job yang valid | Generator gagal dan tidak menghapus apa pun |
 
 Jangan mengedit file di `dags/generated/` atau menghapus DAG dari UI. Keduanya akan kembali seperti isi tabel control.

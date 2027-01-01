@@ -1,4 +1,6 @@
 import ast
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -43,10 +45,22 @@ class BuildJobs(unittest.TestCase):
         self.assertEqual(set(errors), {r["job"] for r in bad})
 
     def test_rejects_conflicting_rows(self):
-        _, errors = build_jobs([row(tag="A"), row(tag="B", cron="0 9 * * *")])
-        self.assertIn("different cron_value", errors["d_one"])
+        _, errors = build_jobs([row(tag="A"), row(tag="B", cron="0 6 1 * *")])
+        self.assertIn("different days", errors["d_one"])
+        _, errors = build_jobs([row(tag="A"), row(tag="B", cron="bad")])
+        self.assertIn("not valid", errors["d_one"])
         _, errors = build_jobs([row(), row()])
         self.assertIn("more than once", errors["d_one"])
+
+    def test_different_times_use_the_earliest(self):
+        # "10" sorts before "9" as text, so this also proves times are compared as times.
+        for crons, want in ((("0 10 * * *", "30 9 * * *", "45 9 * * *"), "30 9 * * *"),
+                            (("0 8 1 * *", "0 7 1 * *"), "0 7 1 * *")):
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                jobs, errors = build_jobs([row(tag=f"T{i}", cron=cron) for i, cron in enumerate(crons)])
+            self.assertEqual((jobs["d_one"]["cron"], errors), (want, {}))
+            self.assertEqual(len(jobs["d_one"]["steps"]), len(crons))
+            self.assertIn("using the earliest", log.getvalue())
 
     def test_empty_dependencies(self):
         for text in (None, "", " ", "[]"):
