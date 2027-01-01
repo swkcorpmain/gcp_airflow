@@ -11,7 +11,7 @@ Untuk menambah pipeline baru, cukup tambah baris di tabel control. Tidak perlu m
 ```mermaid
 flowchart LR
     control[("sophia_dataform_tag_control<br/>tag, jadwal, dependencies")]
-    generator["SOPHIA_DAG_GENERATOR<br/>tiap jam"]
+    generator["SOPHIA_DAG_GENERATOR<br/>tiap hari 19:00"]
     files["dags/generated/<br/>satu file per job"]
     dags["DAG per job"]
     log[("sophia_log_migration_process<br/>status tiap tabel")]
@@ -27,7 +27,7 @@ flowchart LR
 
 Ada dua proses yang terpisah:
 
-1. **Generate** (tiap jam): tabel control diterjemahkan menjadi file DAG.
+1. **Generate** (tiap hari pukul 19:00 WIB): tabel control diterjemahkan menjadi file DAG.
 2. **Run** (sesuai cron masing-masing): tiap DAG menunggu dependencies, lalu menjalankan Dataform.
 
 Garis putus-putus adalah tanggung jawab proses Dataform, bukan SOPHIA. Di development, langkah ini disimulasikan (lihat [Mode development](#mode-development)).
@@ -59,6 +59,8 @@ Akibat perubahan di tabel:
 | Tidak ada satu pun job yang valid | Generator gagal dan tidak menghapus apa pun |
 
 Jangan mengedit file di `dags/generated/` atau menghapus DAG dari UI. Keduanya akan kembali seperti isi tabel control.
+
+Perubahan di tabel control baru berlaku setelah generator jalan pukul 19:00 WIB. Kalau perlu segera, trigger generator secara manual.
 
 Untuk melihat perubahan tanpa menulis file, trigger generator dengan `dry_run` dicentang.
 

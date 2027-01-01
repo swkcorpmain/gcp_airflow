@@ -1,7 +1,7 @@
 """SOPHIA_DAG_GENERATOR: reads the control table and writes one DAG file per job."""
 from datetime import datetime
 
-from airflow.sdk import DAG, ObjectStoragePath, Param, get_current_context, task
+from airflow.sdk import DAG, CronTriggerTimetable, ObjectStoragePath, Param, get_current_context, task
 
 from sophia import settings
 from sophia.control import GENERATOR_DAG_ID, build_jobs, sync_files
@@ -30,7 +30,7 @@ def generate():
 
 with DAG(
     dag_id=GENERATOR_DAG_ID,
-    schedule="@hourly",
+    schedule=CronTriggerTimetable("0 19 * * *", timezone=settings.TIMEZONE),
     start_date=datetime(2026, 1, 1),
     catchup=False,
     max_active_runs=1,
