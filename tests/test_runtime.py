@@ -30,10 +30,11 @@ class Runtime(unittest.TestCase):
     def test_dag_waits_before_running(self):
         dag = build_dag({"job": "d_x", "cron": "0 8 * * *", "labels": ["sophia"], "steps": [
             {"tag": "A", "depends_on": ["br.a"]}, {"tag": "B", "depends_on": []}]})
-        self.assertEqual(dag.get_task("compile_A").upstream_task_ids, {"wait_A"})
-        self.assertEqual(dag.get_task("run_A").upstream_task_ids, {"compile_A"})
-        self.assertEqual(dag.get_task("compile_B").upstream_task_ids, set())
-        self.assertNotIn("wait_B", dag.task_ids)
+        self.assertEqual(dag.get_task("A.compile").upstream_task_ids, {"A.wait"})
+        self.assertEqual(dag.get_task("A.run").upstream_task_ids, {"A.compile"})
+        self.assertEqual(dag.get_task("B.compile").upstream_task_ids, set())
+        self.assertNotIn("B.wait", dag.task_ids)
+        self.assertEqual(set(dag.task_group.children), {"A", "B"})
 
     def test_new_dag_does_not_run_missed_schedule(self):
         # An hour ago, every day: Airflow must plan tomorrow's run, not the one just missed.

@@ -9,7 +9,7 @@ from airflow.providers.google.cloud.operators.dataform import (
     DataformCreateCompilationResultOperator,
     DataformCreateWorkflowInvocationOperator,
 )
-from airflow.sdk import DAG, CronTriggerTimetable, Param, get_current_context, task
+from airflow.sdk import DAG, CronTriggerTimetable, Param, TaskGroup, get_current_context, task
 
 from sophia import settings
 
@@ -141,28 +141,30 @@ def build_dag(job):
     ) as dag:
         for step in job["steps"]:
             tag = step["tag"]
-            # Compile after waiting, so a long wait does not run outdated code.
-            compiled = DataformCreateCompilationResultOperator(
-                task_id=f"compile_{tag}",
-                compilation_result={
-                    "git_commitish": settings.DATAFORM_BRANCH,
-                    "code_compilation_config": {
-                        "vars": {"bussdate": "{{ get_bussdate(dag_run, params) }}"}
+            # One group per tag, so the UI can expand and collapse each Dataform run.
+            with TaskGroup(group_id=tag):
+                # Compile after waiting, so a long wait does not run outdated code.
+                compiled = DataformCreateCompilationResultOperator(
+                    task_id="compile",
+                    compilation_result={
+                        "git_commitish": settings.DATAFORM_BRANCH,
+                        "code_compilation_config": {
+                            "vars": {"bussdate": "{{ get_bussdate(dag_run, params) }}"}
+                        },
                     },
-                },
-                **DATAFORM,
-            )
-            run = DataformCreateWorkflowInvocationOperator(
-                task_id=f"run_{tag}",
-                workflow_invocation={
-                    "compilation_result": f"{{{{ ti.xcom_pull(task_ids='compile_{tag}')['name'] }}}}",
-                    "invocation_config": {"included_tags": [tag]},
-                },
-                **DATAFORM,
-            )
-            compiled >> run
-            if step["depends_on"]:
-                wait_dependencies.override(task_id=f"wait_{tag}")(step["depends_on"]) >> compiled
-            if settings.SIMULATE_LOG:
-                simulate_log.override(task_id=f"log_{tag}")(run.output)
+                    **DATAFORM,
+                )
+                run = DataformCreateWorkflowInvocationOperator(
+                    task_id="run",
+                    workflow_invocation={
+                        "compilation_result": f"{{{{ ti.xcom_pull(task_ids='{tag}.compile')['name'] }}}}",
+                        "invocation_config": {"included_tags": [tag]},
+                    },
+                    **DATAFORM,
+                )
+                compiled >> run
+                if step["depends_on"]:
+                    wait_dependencies.override(task_id="wait")(step["depends_on"]) >> compiled
+                if settings.SIMULATE_LOG:
+                    simulate_log.override(task_id="log")(run.output)
     return dag

@@ -64,15 +64,15 @@ Untuk melihat perubahan tanpa menulis file, trigger generator dengan `dry_run` d
 
 ## Proses 2: menjalankan satu DAG
 
-Setiap tag di dalam DAG punya rangkaian task sendiri dan tidak saling menunggu:
+Setiap tag menjadi satu grup task yang bisa di-expand dan collapse di UI Airflow. Grup di dalam satu DAG tidak saling menunggu. Isi tiap grup:
 
 ```mermaid
 flowchart LR
-    wait["wait_TAG<br/>cek log dependencies"] --> compile["compile_TAG<br/>compile branch Dataform"] --> run["run_TAG<br/>jalankan tag, tunggu selesai"]
-    run -. "development saja" .-> logtask["log_TAG"]
+    wait["wait<br/>cek log dependencies"] --> compile["compile<br/>compile branch Dataform"] --> run["run<br/>jalankan tag, tunggu selesai"]
+    run -. "development saja" .-> logtask["log"]
 ```
 
-**`wait_TAG`** mengecek log tiap 5 menit, paling lama 6 jam, lalu gagal. Untuk setiap dependency, yang dilihat adalah baris log terbaru pada bussdate yang sama:
+**`wait`** mengecek log tiap 5 menit, paling lama 6 jam, lalu gagal. Untuk setiap dependency, yang dilihat adalah baris log terbaru pada bussdate yang sama:
 
 | Log terbaru | Keputusan |
 |---|---|
@@ -82,9 +82,9 @@ flowchart LR
 
 Log task ini menyebut tabel mana yang belum siap dan alasannya. Task ini tidak dibuat kalau dependencies kosong.
 
-**`compile_TAG`** dijalankan setelah menunggu, supaya selalu memakai kode terbaru. Yang dijalankan adalah branch `main`, bukan workspace Dataform.
+**`compile`** dijalankan setelah menunggu, supaya selalu memakai kode terbaru. Yang dijalankan adalah branch `main`, bukan workspace Dataform.
 
-**`run_TAG`** menjalankan semua tabel yang memiliki tag itu dan menunggu hasilnya. Tag yang tidak ada di Dataform langsung gagal.
+**`run`** menjalankan semua tabel yang memiliki tag itu dan menunggu hasilnya. Tag yang tidak ada di Dataform langsung gagal.
 
 ### Contoh alur Bronze ke Gold
 
@@ -157,7 +157,7 @@ Urutan yang dipakai: environment variable, lalu `dags/sophia/config.env` (dituli
 Project sandbox belum memakai billing, sehingga Dataform tidak bisa `INSERT` ke tabel log. Dengan `SOPHIA_SIMULATE_LOG=true`, yang sudah dipasang di `scripts/airflow.sh`:
 
 - `SOPHIA_DEV_BRONZE_LOG` menulis log `Done` untuk semua dependency berawalan `br_`, tiap hari pukul 05:30 WIB.
-- Setiap tag mendapat task tambahan `log_TAG` yang menulis log `Done` setelah Dataform selesai.
+- Setiap tag mendapat task tambahan `log` yang menulis log `Done` setelah Dataform selesai.
 
 Jangan aktifkan mode ini di production, karena tabel akan dianggap siap padahal belum tentu.
 
