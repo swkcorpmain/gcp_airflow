@@ -1,0 +1,13 @@
+__pycache__/
+
+# Written by SOPHIA_DAG_GENERATOR from the control table
+dags/generated/
+
+# Not part of the Airflow repository
+dataform/
+sql/
+scripts/upload_dataform.py
+
+# Credentials, in case one ever lands here
+.env
+*.json
