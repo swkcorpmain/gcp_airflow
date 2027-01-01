@@ -1,17 +1,31 @@
-"""Environment settings. Defaults are the dev sandbox; override with SOPHIA_* variables in Composer."""
+"""Environment settings: a SOPHIA_* environment variable, else config.env, else the dev sandbox default.
+
+deploy/deploy.py writes config.env next to this file, because changing variables updates all of Composer.
+"""
 import os
 from pathlib import Path
 
 
+def read_config(path):
+    """Read KEY=VALUE lines, skipping blanks and # comments."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    pairs = (line.partition("=") for line in lines if line and not line.startswith("#"))
+    return {key.strip(): value.strip() for key, _, value in pairs}
+
+
+_FILE = Path(__file__).with_name("config.env")
+_CONFIG = read_config(_FILE) if _FILE.exists() else {}
+
+
 def _env(name, default):
-    return os.environ.get(f"SOPHIA_{name}", default)
+    return os.environ.get(f"SOPHIA_{name}", _CONFIG.get(f"SOPHIA_{name}", default))
 
 
 TIMEZONE = "Asia/Jakarta"
 PROJECT = _env("PROJECT", "sandbox-519508")
 LOCATION = _env("LOCATION", "asia-southeast2")
-CONTROL_TABLE = _env("CONTROL_TABLE", f"{PROJECT}.db_sandbox.dataform_tag_control")
-LOG_TABLE = _env("LOG_TABLE", f"{PROJECT}.db_sandbox.log_migration_process")
+CONTROL_TABLE = _env("CONTROL_TABLE", f"{PROJECT}.db_sandbox.sophia_dataform_tag_control")
+LOG_TABLE = _env("LOG_TABLE", f"{PROJECT}.db_sandbox.sophia_log_migration_process")
 
 DATAFORM_REPOSITORY = _env("DATAFORM_REPOSITORY", "sophia-dataform")
 DATAFORM_BRANCH = _env("DATAFORM_BRANCH", "main")

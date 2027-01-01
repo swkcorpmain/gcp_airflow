@@ -10,11 +10,11 @@ Untuk menambah pipeline baru, cukup tambah baris di tabel control. Tidak perlu m
 
 ```mermaid
 flowchart LR
-    control[("dataform_tag_control<br/>tag, jadwal, dependencies")]
+    control[("sophia_dataform_tag_control<br/>tag, jadwal, dependencies")]
     generator["SOPHIA_DAG_GENERATOR<br/>tiap jam"]
     files["dags/generated/<br/>satu file per job"]
     dags["DAG per job"]
-    log[("log_migration_process<br/>status tiap tabel")]
+    log[("sophia_log_migration_process<br/>status tiap tabel")]
     dataform["Dataform<br/>menjalankan per tag"]
     tables[("Tabel Silver dan Gold")]
 
@@ -130,20 +130,21 @@ bussdate adalah tanggal data laporan, yaitu H-1 dari jadwal DAG dalam WIB. Jadwa
 | [dags/sophia_dev_bronze_log.py](dags/sophia_dev_bronze_log.py) | Khusus development: log dummy Bronze |
 | `dags/sophia_smoke_test.py`, `dags/sophia_bigquery_smoke_test.py` | Cek instalasi Airflow dan koneksi BigQuery |
 | [scripts/airflow.sh](scripts/airflow.sh) | Menjalankan Airflow lokal di WSL |
+| [deploy/](deploy/) | Config per environment dan script deploy |
 | [tests/](tests/) | Tes unit |
 
 File DAG hasil generate hanya berisi data job dan satu panggilan ke `build_dag`. Karena itu, mengubah cara kerja semua DAG cukup dilakukan di `runtime.py`, tanpa generate ulang.
 
 ## Konfigurasi
 
-Diatur lewat environment variable. Nilai default-nya untuk development.
+Urutan yang dipakai: environment variable, lalu `dags/sophia/config.env` (ditulis oleh script deploy), lalu default di bawah, yaitu sandbox development.
 
 | Variable | Default | Keterangan |
 |---|---|---|
 | `SOPHIA_PROJECT` | `sandbox-519508` | Project BigQuery dan Dataform |
 | `SOPHIA_LOCATION` | `asia-southeast2` | Region BigQuery dan Dataform |
-| `SOPHIA_CONTROL_TABLE` | `<project>.db_sandbox.dataform_tag_control` | Tabel control |
-| `SOPHIA_LOG_TABLE` | `<project>.db_sandbox.log_migration_process` | Tabel log |
+| `SOPHIA_CONTROL_TABLE` | `<project>.db_sandbox.sophia_dataform_tag_control` | Tabel control |
+| `SOPHIA_LOG_TABLE` | `<project>.db_sandbox.sophia_log_migration_process` | Tabel log |
 | `SOPHIA_DATAFORM_REPOSITORY` | `sophia-dataform` | Repository Dataform |
 | `SOPHIA_DATAFORM_BRANCH` | `main` | Branch yang dijalankan |
 | `SOPHIA_OUTPUT_DIR` | `dags/generated` | Folder hasil generate |
@@ -173,11 +174,44 @@ Menjalankan tes:
 ~/sophia-airflow/.venv/bin/python -m unittest discover -s tests
 ```
 
-## Memasang di Composer
+## Deploy
 
-Bagian ini **belum pernah dites**. Yang perlu disiapkan:
+Kode sama untuk semua environment. Yang berbeda hanya satu file config. Script-nya cukup butuh Python dan `gcloud` yang sudah login, jadi bisa dijalankan di Cloud Shell.
 
-1. Salin isi `dags/` ke folder `dags/` di bucket Composer, kecuali `generated/` dan file khusus development.
-2. Isi variable `SOPHIA_*`. `SOPHIA_OUTPUT_DIR` wajib mengarah ke `gs://<bucket-composer>/dags/generated`, karena Composer menyalin folder `dags/` satu arah dari bucket.
-3. Beri service account Composer izin untuk membaca kedua tabel, menjalankan query BigQuery, menjalankan Dataform, dan menulis ke bucket.
-4. Pastikan proses Bronze, Silver, dan Gold menulis ke tabel log. Tanpa log, DAG akan menunggu sampai batas waktu lalu gagal.
+```bash
+cp deploy/kantor.env.example deploy/kantor.env    # lalu isi
+python3 deploy/deploy.py check deploy/kantor.env
+python3 deploy/deploy.py apply deploy/kantor.env
+```
+
+**`check`** hanya membaca. Yang dicek: region dataset, tabel control dan log beserta kolomnya, repository Dataform, serta status dan versi Airflow di Composer.
+
+**`apply`** menjalankan `check` dulu dan berhenti kalau ada yang `GAGAL`. Setelah dikonfirmasi dengan mengetik `ya`, script ini:
+
+- membuat tabel control atau log yang belum ada. Tabel yang sudah ada tidak pernah ditimpa
+- meng-upload `dags/sophia/`, `dags/sophia_dag_generator.py`, dan config ke bucket Composer. File development tidak ikut, dan file DAG lain di bucket tidak disentuh
+
+DAG hasil generate disimpan di `dags/sophia_generated/` pada bucket. Untuk memperbarui SOPHIA, jalankan `apply` lagi.
+
+### Izin yang dibutuhkan
+
+Script tidak mengecek bagian ini. Minta ke admin GCP:
+
+| Siapa | Izin |
+|---|---|
+| Service account Composer | BigQuery Job User di project; BigQuery Data Viewer untuk tabel control dan log; Dataform Editor di repository; Service Account User pada service account Dataform; tulis ke bucket Composer |
+| Service account Dataform | BigQuery Job User di project; BigQuery Data Editor di dataset tujuan dan log; Data Viewer di dataset sumber |
+| Yang menjalankan `apply` | Membuat tabel di dataset terkait; melihat Composer; menulis ke bucket Composer |
+
+### Setelah deploy
+
+1. Isi tabel control.
+2. Trigger `SOPHIA_DAG_GENERATOR` dengan `dry_run` dicentang, lalu periksa daftar job di log-nya. Nama job tidak boleh sama dengan DAG lain di Composer itu.
+3. Aktifkan (unpause) generator. DAG hasil generate langsung aktif pada jadwal berikutnya.
+
+### Batasan
+
+- Upload ke Composer **belum pernah dites** karena sandbox tidak punya Composer.
+- SOPHIA hanya membaca satu tabel log. Kalau Bronze dan Silver punya tabel log di project lain, bagian ini perlu dikembangkan dulu.
+- Butuh Airflow 3. Yang sudah dites hanya 3.3.
+- Proses Bronze, Silver, dan Gold harus menulis ke tabel log. Tanpa log, DAG menunggu sampai batas waktu lalu gagal.

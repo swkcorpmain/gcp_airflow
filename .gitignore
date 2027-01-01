@@ -8,6 +8,11 @@ dataform/
 sql/
 scripts/upload_dataform.py
 
+# Environment configs stay private, except the sandbox
+deploy/*.env
+!deploy/sandbox.env
+dags/sophia/config.env
+
 # Credentials, in case one ever lands here
 .env
 *.json
