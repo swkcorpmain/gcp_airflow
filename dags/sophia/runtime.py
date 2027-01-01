@@ -1,6 +1,7 @@
 """The DAG every generated file builds: per tag, wait for its dependencies, then run it in Dataform."""
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from airflow.providers.google.cloud.hooks.bigquery import BigQueryHook
@@ -10,8 +11,16 @@ from airflow.providers.google.cloud.operators.dataform import (
     DataformCreateWorkflowInvocationOperator,
 )
 from airflow.sdk import DAG, CronTriggerTimetable, Param, TaskGroup, get_current_context, task
+from airflow.sdk.exceptions import AirflowSkipException
 
 from sophia import settings
+from sophia.notification import (
+    MAX_ROWS,
+    parse_recipients,
+    render_body,
+    render_subject,
+    render_table,
+)
 
 DATAFORM = {
     "project_id": settings.PROJECT,
@@ -119,6 +128,67 @@ def simulate_log(invocation):
     write_done_log(open_bigquery(), tables, get_bussdate(context["dag_run"], context["params"]))
 
 
+def run_summary(client, query, bussdate):
+    """Run a PIC's query. It may only read, and a runaway scan is refused instead of billed."""
+    from google.cloud import bigquery
+
+    options = {
+        "query_parameters": [bigquery.ScalarQueryParameter("bussdate", "DATE", bussdate)],
+        "maximum_bytes_billed": 10 * 1024**3,
+    }
+    kind = client.query(query, job_config=bigquery.QueryJobConfig(dry_run=True, **options)).statement_type
+    if kind != "SELECT":
+        raise ValueError(f"email_query must be one SELECT, got {kind}")
+    result = client.query(query, job_config=bigquery.QueryJobConfig(**options)).result(max_results=MAX_ROWS + 1)
+    return [field.name for field in result.schema], [list(row.values()) for row in result]
+
+
+def _read_email(job, tag):
+    """The email columns of one control table row, or None when the row is gone."""
+    from google.cloud import bigquery
+
+    rows = open_bigquery().query(
+        "SELECT email_to, email_subject, email_query, email_disclaimer_top, email_disclaimer_bottom"
+        f" FROM `{settings.CONTROL_TABLE}` WHERE job = @job AND tag = @tag AND is_on_prod",
+        job_config=bigquery.QueryJobConfig(query_parameters=[
+            bigquery.ScalarQueryParameter("job", "STRING", job),
+            bigquery.ScalarQueryParameter("tag", "STRING", tag),
+        ]),
+    ).result()
+    return next((dict(row) for row in rows), None)
+
+
+@task
+def send_email(job, tag):
+    # Read at run time, so the PIC's changes need no generator run.
+    email = _read_email(job, tag)
+    if not email or not (email["email_to"] or "").strip():
+        raise AirflowSkipException(f"email_to is empty for {tag}, no email")
+    context = get_current_context()
+    bussdate = get_bussdate(context["dag_run"], context["params"])
+    recipients = parse_recipients(email["email_to"])
+    subject = render_subject(email["email_subject"], job, tag, bussdate)
+    summary = ""
+    if (email["email_query"] or "").strip():
+        summary = render_table(*run_summary(open_bigquery(), email["email_query"], bussdate))
+    finished_at = datetime.now(ZoneInfo(settings.TIMEZONE)).strftime("%Y-%m-%d %H:%M")
+    body = render_body(job, tag, bussdate, finished_at, summary,
+                       email["email_disclaimer_top"], email["email_disclaimer_bottom"])
+
+    if settings.EMAIL_PREVIEW_DIR:
+        folder = Path(settings.EMAIL_PREVIEW_DIR)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{job}_{tag}_{bussdate}.html"
+        path.write_text(body, encoding="utf-8")
+        print(f"PREVIEW, not sent: {subject!r} to {len(recipients)} recipients, see {path}")
+        return
+    from airflow.providers.smtp.hooks.smtp import SmtpHook
+
+    with SmtpHook() as smtp:  # server, login and sender come from the smtp_default connection
+        smtp.send_email_smtp(to=recipients, subject=subject, html_content=body)
+    print(f"sent {subject!r} to {len(recipients)} recipients")
+
+
 def build_dag(job):
     with DAG(
         dag_id=job["job"],
@@ -162,7 +232,7 @@ def build_dag(job):
                     },
                     **DATAFORM,
                 )
-                compiled >> run
+                compiled >> run >> send_email.override(task_id="email")(job["job"], tag)
                 if step["depends_on"]:
                     wait_dependencies.override(task_id="wait")(step["depends_on"]) >> compiled
                 if settings.SIMULATE_LOG:

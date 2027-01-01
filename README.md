@@ -44,6 +44,7 @@ Garis putus-putus adalah tanggung jawab proses Dataform, bukan SOPHIA. Di develo
 | `table_dependencies` | Tabel yang harus selesai dulu, misalnya `[{"dataset":"db_sandbox","table":"br_aw_customer"}]`. `[]` berarti langsung jalan |
 | `is_on_prod` | Hanya baris `TRUE` yang dibuatkan DAG |
 | `table_level`, `dataset_tag`, `env` | Label DAG di UI Airflow |
+| `email_*` | Email opsional setelah tag selesai, lihat [Notifikasi email](#notifikasi-email) |
 
 Kolom lain di tabel control tidak dipakai.
 
@@ -60,7 +61,7 @@ Akibat perubahan di tabel:
 
 Jangan mengedit file di `dags/generated/` atau menghapus DAG dari UI. Keduanya akan kembali seperti isi tabel control.
 
-Perubahan di tabel control baru berlaku setelah generator jalan pukul 19:00 WIB. Kalau perlu segera, trigger generator secara manual.
+Perubahan di tabel control baru berlaku setelah generator jalan pukul 19:00 WIB, kecuali kolom `email_*`. Kalau perlu segera, trigger generator secara manual.
 
 Untuk melihat perubahan tanpa menulis file, trigger generator dengan `dry_run` dicentang.
 
@@ -70,7 +71,7 @@ Setiap tag menjadi satu grup task yang bisa di-expand dan collapse di UI Airflow
 
 ```mermaid
 flowchart LR
-    wait["wait<br/>cek log dependencies"] --> compile["compile<br/>compile branch Dataform"] --> run["run<br/>jalankan tag, tunggu selesai"]
+    wait["wait<br/>cek log dependencies"] --> compile["compile<br/>compile branch Dataform"] --> run["run<br/>jalankan tag, tunggu selesai"] --> email["email<br/>opsional"]
     run -. "development saja" .-> logtask["log"]
 ```
 
@@ -120,6 +121,38 @@ bussdate adalah tanggal data laporan, yaitu H-1 dari jadwal DAG dalam WIB. Jadwa
 - Nilai ini dipakai untuk membaca log dan dikirim ke Dataform sebagai variabel `bussdate`.
 - Untuk tanggal lain, trigger DAG secara manual dan isi `bussdate`.
 
+## Notifikasi email
+
+Setiap selesai menjalankan satu tag Dataform, SOPHIA bisa mengirim email ke stakeholder. Ini opsional dan diatur per baris di tabel control:
+
+| Kolom | Isi |
+|---|---|
+| `email_to` | Alamat penerima, dipisah koma. **Kosong berarti tidak ada email untuk tag itu** |
+| `email_subject` | Boleh memakai `{job}`, `{tag}`, dan `{bussdate}`. Kosong berarti memakai judul standar |
+| `email_query` | Query statistik yang tampil sebagai tabel di body email. Boleh kosong |
+| `email_disclaimer_top` | Disclaimer di bagian atas body email. Boleh kosong |
+| `email_disclaimer_bottom` | Disclaimer di bagian bawah body email. Boleh kosong |
+
+Contoh `email_query`. `@bussdate` diisi otomatis oleh SOPHIA, dan nama kolom menjadi judul tabel:
+
+```sql
+SELECT category_name AS Kategori, current_sales AS `Bulan ini`, growth_pct AS `Growth %`
+FROM `project.dataset.D_AW_SALES_GROWTH`
+WHERE bussdate = @bussdate
+ORDER BY current_sales DESC
+```
+
+- Perubahan di lima kolom ini langsung berlaku pada run berikutnya, tanpa menunggu generator.
+- Email dikirim oleh task `email` setelah `run` sukses, tanpa menunggu tag lain di DAG yang sama. Kalau tag gagal, emailnya tidak dikirim. Tanpa penerima, task ini berstatus `skipped`.
+- Disclaimer adalah teks biasa. Baris baru dipertahankan, sedangkan tag HTML tampil apa adanya.
+- Hanya satu `SELECT` yang diterima. Query yang membaca lebih dari 10 GB ditolak.
+- Yang tampil paling banyak 50 baris. Angka desimal diberi pemisah ribuan. Untuk format lain, pakai `FORMAT()` di query.
+- Kalau query atau alamatnya salah, email itu tidak terkirim dan DAG berstatus gagal. Tag lain tetap jalan, dan data tetap tercatat selesai.
+- Menjalankan ulang tag akan mengirim email lagi.
+- Query berjalan dengan izin service account Composer. Batasi siapa yang boleh mengubah tabel control, karena hasil query dikirim ke alamat yang tertulis di situ.
+
+Server email dibaca dari connection Airflow `smtp_default`, termasuk alamat pengirimnya (`from_email`). Password disimpan di connection itu, bukan di tabel atau config.
+
 ## Isi repository
 
 | File | Isi |
@@ -127,6 +160,7 @@ bussdate adalah tanggal data laporan, yaitu H-1 dari jadwal DAG dalam WIB. Jadwa
 | [dags/sophia_dag_generator.py](dags/sophia_dag_generator.py) | DAG `SOPHIA_DAG_GENERATOR` |
 | [dags/sophia/control.py](dags/sophia/control.py) | Validasi baris control dan penulisan file DAG |
 | [dags/sophia/runtime.py](dags/sophia/runtime.py) | Isi semua DAG hasil generate: menunggu, compile, run |
+| [dags/sophia/notification.py](dags/sophia/notification.py) | Isi email notifikasi |
 | [dags/sophia/settings.py](dags/sophia/settings.py) | Semua konfigurasi |
 | `dags/generated/` | Hasil generate, tidak disimpan di Git |
 | [dags/sophia_dev_bronze_log.py](dags/sophia_dev_bronze_log.py) | Khusus development: log dummy Bronze |
@@ -147,6 +181,7 @@ Urutan yang dipakai: environment variable, lalu `dags/sophia/config.env` (dituli
 | `SOPHIA_LOCATION` | `asia-southeast2` | Region BigQuery dan Dataform |
 | `SOPHIA_CONTROL_TABLE` | `<project>.db_sandbox.sophia_dataform_tag_control` | Tabel control |
 | `SOPHIA_LOG_TABLE` | `<project>.db_sandbox.sophia_log_migration_process` | Tabel log |
+| `SOPHIA_EMAIL_PREVIEW_DIR` | kosong | Khusus development: simpan email sebagai file HTML di folder ini, tidak dikirim |
 | `SOPHIA_DATAFORM_REPOSITORY` | `sophia-dataform` | Repository Dataform |
 | `SOPHIA_DATAFORM_BRANCH` | `main` | Branch yang dijalankan |
 | `SOPHIA_OUTPUT_DIR` | `dags/generated` | Folder hasil generate |
@@ -161,7 +196,9 @@ Project sandbox belum memakai billing, sehingga Dataform tidak bisa `INSERT` ke 
 - `SOPHIA_DEV_BRONZE_LOG` menulis log `Done` untuk semua dependency berawalan `br_`, tiap hari pukul 05:30 WIB.
 - Setiap tag mendapat task tambahan `log` yang menulis log `Done` setelah Dataform selesai.
 
-Jangan aktifkan mode ini di production, karena tabel akan dianggap siap padahal belum tentu.
+Email juga tidak dikirim dari laptop, tetapi disimpan di folder `email_preview/`.
+
+Jangan aktifkan `SOPHIA_SIMULATE_LOG` di production, karena tabel akan dianggap siap padahal belum tentu.
 
 Menjalankan Airflow lokal (Airflow 3.3.1, Python 3.12, sudah terpasang di `~/sophia-airflow` dalam WSL):
 
@@ -195,25 +232,37 @@ python3 deploy/deploy.py apply deploy/kantor.env
 
 DAG hasil generate disimpan di `dags/sophia_generated/` pada bucket. Untuk memperbarui SOPHIA, jalankan `apply` lagi.
 
+Kalau tabel control sudah ada tetapi belum punya kolom email, `check` menyatakan `GAGAL`. Tambahkan dulu, data lama tidak berubah:
+
+```sql
+ALTER TABLE `project.dataset.tabel_control`
+  ADD COLUMN IF NOT EXISTS email_to STRING,
+  ADD COLUMN IF NOT EXISTS email_subject STRING,
+  ADD COLUMN IF NOT EXISTS email_query STRING,
+  ADD COLUMN IF NOT EXISTS email_disclaimer_top STRING,
+  ADD COLUMN IF NOT EXISTS email_disclaimer_bottom STRING;
+```
+
 ### Izin yang dibutuhkan
 
 Script tidak mengecek bagian ini. Minta ke admin GCP:
 
 | Siapa | Izin |
 |---|---|
-| Service account Composer | BigQuery Job User di project; BigQuery Data Viewer untuk tabel control dan log; Dataform Editor di repository; Service Account User pada service account Dataform; tulis ke bucket Composer |
+| Service account Composer | BigQuery Job User di project; BigQuery Data Viewer untuk tabel control, log, dan semua tabel yang dipakai `email_query`; Dataform Editor di repository; Service Account User pada service account Dataform; tulis ke bucket Composer |
 | Service account Dataform | BigQuery Job User di project; BigQuery Data Editor di dataset tujuan dan log; Data Viewer di dataset sumber |
 | Yang menjalankan `apply` | Membuat tabel di dataset terkait; melihat Composer; menulis ke bucket Composer |
 
 ### Setelah deploy
 
-1. Isi tabel control.
+1. Isi tabel control. Kalau memakai email, isi juga kolom `email_*`, lalu buat connection `smtp_default` di Airflow.
 2. Trigger `SOPHIA_DAG_GENERATOR` dengan `dry_run` dicentang, lalu periksa daftar job di log-nya. Nama job tidak boleh sama dengan DAG lain di Composer itu.
 3. Aktifkan (unpause) generator. DAG hasil generate langsung aktif pada jadwal berikutnya.
 
 ### Batasan
 
 - Upload ke Composer **belum pernah dites** karena sandbox tidak punya Composer.
+- Pengiriman lewat server email kantor belum pernah dites.
 - SOPHIA hanya membaca satu tabel log. Kalau Bronze dan Silver punya tabel log di project lain, bagian ini perlu dikembangkan dulu.
 - Butuh Airflow 3. Yang sudah dites hanya 3.3.
 - Proses Bronze, Silver, dan Gold harus menulis ke tabel log. Tanpa log, DAG menunggu sampai batas waktu lalu gagal.

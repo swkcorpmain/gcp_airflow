@@ -27,6 +27,9 @@ LOCATION = _env("LOCATION", "asia-southeast2")
 CONTROL_TABLE = _env("CONTROL_TABLE", f"{PROJECT}.db_sandbox.sophia_dataform_tag_control")
 LOG_TABLE = _env("LOG_TABLE", f"{PROJECT}.db_sandbox.sophia_log_migration_process")
 
+# Dev only: write each email to this folder as HTML instead of sending it.
+EMAIL_PREVIEW_DIR = _env("EMAIL_PREVIEW_DIR", "")
+
 DATAFORM_REPOSITORY = _env("DATAFORM_REPOSITORY", "sophia-dataform")
 DATAFORM_BRANCH = _env("DATAFORM_BRANCH", "main")
 

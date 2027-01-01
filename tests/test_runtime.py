@@ -3,13 +3,16 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from zoneinfo import ZoneInfo
 
+from airflow.sdk.exceptions import AirflowSkipException
 from airflow.serialization.serialized_objects import DagSerialization as SerializedDAG
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dags"))
 
-from sophia.runtime import build_dag, find_pending, get_bussdate  # noqa: E402
+from sophia import runtime  # noqa: E402
+from sophia.runtime import build_dag, find_pending, get_bussdate, run_summary  # noqa: E402
 
 
 class Runtime(unittest.TestCase):
@@ -35,6 +38,26 @@ class Runtime(unittest.TestCase):
         self.assertEqual(dag.get_task("B.compile").upstream_task_ids, set())
         self.assertNotIn("B.wait", dag.task_ids)
         self.assertEqual(set(dag.task_group.children), {"A", "B"})
+
+    def test_each_tag_emails_after_its_own_run(self):
+        dag = build_dag({"job": "d_x", "cron": "0 8 * * *", "labels": [], "steps": [
+            {"tag": "A", "depends_on": []}, {"tag": "B", "depends_on": []}]})
+        for tag in "AB":
+            self.assertEqual(dag.get_task(f"{tag}.email").upstream_task_ids, {f"{tag}.run"})
+
+    def test_no_recipient_means_no_email(self):
+        for row in (None, {"email_to": None}, {"email_to": " "}):
+            with mock.patch.object(runtime, "_read_email", return_value=row), \
+                    self.assertRaises(AirflowSkipException):
+                runtime.send_email.function("d_x", "A")
+
+    def test_summary_query_may_only_read(self):
+        client = mock.Mock()
+        client.query.return_value.statement_type = "DELETE"
+        with self.assertRaises(ValueError):
+            run_summary(client, "DELETE FROM t WHERE TRUE", "2026-12-31")
+        self.assertEqual(client.query.call_count, 1)
+        self.assertTrue(client.query.call_args.kwargs["job_config"].dry_run)
 
     def test_new_dag_does_not_run_missed_schedule(self):
         # An hour ago, every day: Airflow must plan tomorrow's run, not the one just missed.

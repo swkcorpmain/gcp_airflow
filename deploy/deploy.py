@@ -28,6 +28,8 @@ NEEDED = {
     "CONTROL_TABLE": {
         "table_level": "STRING", "job": "STRING", "cron_value": "STRING", "dataset_tag": "STRING",
         "tag": "STRING", "env": "STRING", "is_on_prod": "BOOLEAN", "table_dependencies": "STRING",
+        "email_to": "STRING", "email_subject": "STRING", "email_query": "STRING",
+        "email_disclaimer_top": "STRING", "email_disclaimer_bottom": "STRING",
     },
     "LOG_TABLE": {
         "dataset_name": "STRING", "table_name": "STRING", "bussdate": "DATE", "process_desc": "STRING",

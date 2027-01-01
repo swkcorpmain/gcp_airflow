@@ -27,8 +27,10 @@ export AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT="{\"conn_type\": \"google_cloud_platfor
 # Dev: the DAGs log finished tables themselves, and recheck dependencies quickly.
 export SOPHIA_SIMULATE_LOG=true
 export SOPHIA_POKE_SECONDS=30
+export SOPHIA_EMAIL_PREVIEW_DIR="$project/email_preview"  # nothing is sent from the laptop
 export AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=30  # find newly generated files quickly
 # Local only, and sized for a laptop with little free memory.
+export AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT=120  # loading a DAG can pass the default 30s when memory is full
 export AIRFLOW__API__HOST=127.0.0.1
 export AIRFLOW__API__WORKERS=1
 export AIRFLOW__CORE__PARALLELISM=2
