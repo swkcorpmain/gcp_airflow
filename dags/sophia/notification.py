@@ -10,12 +10,16 @@ ADDRESS = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
 CELL = "padding:8px 12px;border-bottom:1px solid #e3e6ea;font-size:13px;"
 
 
-def parse_recipients(text):
-    """Split "a@x.com; b@x.com" on commas, semicolons or spaces."""
+def parse_recipients(text, domains):
+    """Split "a@x.com; b@x.com" on commas, semicolons or spaces. Only the given domains may receive data."""
     addresses = [part for part in re.split(r"[,;\s]+", text or "") if part]
     wrong = [address for address in addresses if not ADDRESS.fullmatch(address)]
     if wrong or not addresses:
         raise ValueError(f"email_to is not valid: {wrong or 'empty'}")
+    known = {domain.lower() for domain in domains}
+    outside = [address for address in addresses if address.rsplit("@", 1)[1].lower() not in known]
+    if outside:
+        raise ValueError(f"email_to has a domain not listed in SOPHIA_EMAIL_DOMAINS: {outside}")
     return addresses
 
 

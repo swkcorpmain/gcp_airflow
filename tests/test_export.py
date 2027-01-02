@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dags"))
 
-from sophia.export import gcs_target, render_file_name, vm_target, write_csv  # noqa: E402
+from sophia.export import check_allowed, gcs_target, render_file_name, vm_target, write_csv  # noqa: E402
 
 
 def field(name, kind="STRING", mode="NULLABLE"):
@@ -18,8 +18,8 @@ def field(name, kind="STRING", mode="NULLABLE"):
 class Export(unittest.TestCase):
     def test_file_name(self):
         self.assertEqual(render_file_name(None, "d_x", "TAG", "2026-12-31"), "TAG_2026-12-31.csv")
-        self.assertEqual(render_file_name("{job}-{bussdate}.txt", "d_x", "TAG", "2026-12-31"), "d_x-2026-12-31.txt")
-        for name in ("../a.csv", "a/b.csv", ".hidden", "{unknown}.csv", "a b.csv"):
+        self.assertEqual(render_file_name("{job}-{bussdate}.csv", "d_x", "TAG", "2026-12-31"), "d_x-2026-12-31.csv")
+        for name in ("../a.csv", "a/b.csv", ".hidden", "{unknown}.csv", "a b.csv", "evil.py", "authorized_keys"):
             with self.assertRaises(ValueError):
                 render_file_name(name, "d_x", "TAG", "2026-12-31")
 
@@ -32,6 +32,16 @@ class Export(unittest.TestCase):
                              (vm_target, "data/out"), (vm_target, "/data/../etc")):
             with self.assertRaises(ValueError):
                 target(path, "a.csv")
+
+    def test_only_listed_folders(self):
+        allowed = ["gs://dist_data/aw", "/data/"]
+        for target in ("gs://dist_data/aw/a.csv", "gs://dist_data/aw/x/a.csv", "/data/a.csv"):
+            check_allowed(target, allowed)
+        for target in ("gs://dist_data/a.csv", "gs://dist_data/aw2/a.csv", "gs://dist_data2/aw/a.csv", "/database/a.csv"):
+            with self.assertRaises(ValueError):
+                check_allowed(target, allowed)
+        with self.assertRaises(ValueError):
+            check_allowed("/data/a.csv", [])
 
     def test_csv(self):
         with tempfile.TemporaryDirectory() as folder:

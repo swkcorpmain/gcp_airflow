@@ -55,15 +55,29 @@ class Runtime(unittest.TestCase):
                     self.assertRaises(AirflowSkipException):
                 task.function("d_x", "A")
 
-    def test_wrong_path_stops_before_querying(self):
+    def test_wrong_target_stops_before_querying(self):
         options = {"export_query": "SELECT 1", "export_file_name": None,
-                   "export_gcs_path": "gs://b/", "export_vm_path": "relative"}
+                   "export_gcs_path": "gs://bucket/", "export_vm_path": "/not/listed"}
         context = {"dag_run": None, "params": {"bussdate": "2026-12-31"}}
         with mock.patch.object(runtime, "_read_options", return_value=options), \
                 mock.patch.object(runtime, "get_current_context", return_value=context), \
-                mock.patch.object(runtime, "open_bigquery") as bigquery, self.assertRaises(ValueError):
+                mock.patch.object(runtime.settings, "EXPORT_ALLOWED", ["gs://bucket/", "/data/"]), \
+                mock.patch.object(runtime, "open_bigquery") as bigquery, \
+                self.assertRaisesRegex(ValueError, "/not/listed/A_2026-12-31.csv is not in"):
             runtime.export_data.function("d_x", "A")
         bigquery.assert_not_called()
+
+    def test_sftp_needs_a_host_key(self):
+        with mock.patch("airflow.providers.sftp.hooks.sftp.SFTPHook") as hook:
+            hook.return_value.no_host_key_check = True
+            with self.assertRaises(ValueError):
+                runtime.upload_sftp("a.csv", "/data/a.csv")
+            hook.return_value.get_managed_conn.assert_not_called()
+
+    def test_dag_prefix(self):
+        with mock.patch.object(runtime.settings, "DAG_PREFIX", "sophia_"):
+            dag = build_dag({"job": "d_x", "cron": "0 8 * * *", "labels": [], "steps": [{"tag": "A", "depends_on": []}]})
+        self.assertEqual(dag.dag_id, "sophia_d_x")
 
     def test_summary_query_may_only_read(self):
         client = mock.Mock()

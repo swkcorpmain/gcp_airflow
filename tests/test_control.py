@@ -36,6 +36,8 @@ class BuildJobs(unittest.TestCase):
             row(job="no_cron", cron=None),
             row(job="json", deps='[{"dataset":'),
             row(job="no_table", deps='[{"dataset":"br"}]'),
+            row(job="template", deps='[{"dataset":"{{ conn.smtp_default.password }}","table":"t"}]'),
+            row(job="not_text", deps='[{"dataset":"br","table":["t"]}]'),
             row(job="../evil"),
             row(job="SOPHIA_DAG_GENERATOR"),
             row(job="no_tag", tag=None),

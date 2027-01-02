@@ -13,10 +13,12 @@ from sophia.notification import (  # noqa: E402
 
 class Notification(unittest.TestCase):
     def test_recipients(self):
-        self.assertEqual(parse_recipients("a@x.com; b@x.co.id,c@x.com "), ["a@x.com", "b@x.co.id", "c@x.com"])
-        for text in (None, "", "a@x.com, budi"):
+        self.assertEqual(parse_recipients("a@x.com; b@x.co.id,c@X.com ", ["x.com", "x.co.id"]), ["a@x.com", "b@x.co.id", "c@X.com"])
+        for text in (None, "", "a@x.com, budi", "a@x.com, b@evil.com", "a@sub.x.com", "a@evil.com@x.com"):
             with self.assertRaises(ValueError):
-                parse_recipients(text)
+                parse_recipients(text, ["x.com"])
+        with self.assertRaises(ValueError):
+            parse_recipients("a@x.com", [])
 
     def test_subject(self):
         self.assertEqual(render_subject("{job} {tag} {bussdate}\nBcc: z@x.com", "d_x", "A", "2026-12-31"),

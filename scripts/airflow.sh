@@ -27,6 +27,8 @@ export AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT="{\"conn_type\": \"google_cloud_platfor
 # Dev: the DAGs log finished tables themselves, and recheck dependencies quickly.
 export SOPHIA_SIMULATE_LOG=true
 export SOPHIA_POKE_SECONDS=30
+export SOPHIA_EXPORT_ALLOWED=gs://dist_data/
+export SOPHIA_EMAIL_DOMAINS=gmail.com
 # Nothing is sent from the laptop, unless this is set to empty: SOPHIA_EMAIL_PREVIEW_DIR= bash scripts/airflow.sh standalone
 export SOPHIA_EMAIL_PREVIEW_DIR="${SOPHIA_EMAIL_PREVIEW_DIR-$project/email_preview}"
 export AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL=30  # find newly generated files quickly

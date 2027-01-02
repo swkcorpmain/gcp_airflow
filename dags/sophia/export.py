@@ -5,7 +5,8 @@ import re
 # The file passes through the worker's disk.
 # shortcut: one file of at most 1 GB, use EXPORT DATA and a bucket in the dataset's region for more.
 MAX_BYTES = 1024**3
-FILE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}")
+# Only .csv: a .py in a DAG folder would be run, and authorized_keys on a VM would open a login.
+FILE_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,195}\.csv")
 GCS_PATH = re.compile(r"gs://([a-z0-9][a-z0-9._-]+)(?:/(.*))?")
 
 
@@ -14,7 +15,7 @@ def render_file_name(name, job, tag, bussdate):
     for key, value in (("{job}", job), ("{tag}", tag), ("{bussdate}", bussdate)):
         text = text.replace(key, value)
     if not FILE_NAME.fullmatch(text):
-        raise ValueError(f"export_file_name {text!r} may only use letters, digits, '.', '_' and '-'")
+        raise ValueError(f"export_file_name {text!r} must end in .csv and may only use letters, digits, '.', '_' and '-'")
     return text
 
 
@@ -37,6 +38,12 @@ def vm_target(path, file_name):
     if not path.strip().startswith("/"):
         raise ValueError(f"export_vm_path {path!r} must start with /")
     return "/" + _folder(path.strip()) + file_name
+
+
+def check_allowed(target, allowed):
+    """Refuse a target outside the folders the administrator listed. An empty list allows nothing."""
+    if not any(target.startswith(folder.rstrip("/") + "/") for folder in allowed):
+        raise ValueError(f"{target} is not in a folder listed in SOPHIA_EXPORT_ALLOWED")
 
 
 def _cell(value):

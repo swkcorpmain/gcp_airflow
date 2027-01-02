@@ -15,7 +15,7 @@ from airflow.sdk import DAG, CronTriggerTimetable, Param, TaskGroup, get_current
 from airflow.sdk.exceptions import AirflowSkipException
 
 from sophia import settings
-from sophia.export import gcs_target, render_file_name, vm_target, write_csv
+from sophia.export import check_allowed, gcs_target, render_file_name, vm_target, write_csv
 from sophia.notification import (
     MAX_ROWS,
     parse_recipients,
@@ -178,7 +178,10 @@ def upload_gcs(path, bucket, name):
 def upload_sftp(path, target):
     from airflow.providers.sftp.hooks.sftp import SFTPHook
 
-    with SFTPHook(ssh_conn_id="sftp_default").get_managed_conn() as sftp:
+    hook = SFTPHook(ssh_conn_id="sftp_default")
+    if hook.no_host_key_check:  # Airflow's default: would hand the login and the data to a fake server
+        raise ValueError("connection sftp_default needs no_host_key_check false and the VM's host_key")
+    with hook.get_managed_conn() as sftp:
         # Renamed when complete, so a reader never picks up half a file.
         sftp.put(path, f"{target}.part")
         sftp.posix_rename(f"{target}.part", target)
@@ -197,6 +200,8 @@ def export_data(job, tag):
     name = render_file_name(options["export_file_name"], job, tag, bussdate)
     gcs = gcs_target(gcs_path, name) if gcs_path else None
     vm = vm_target(vm_path, name) if vm_path else None
+    for target in filter(None, (gcs and "gs://" + "/".join(gcs), vm)):
+        check_allowed(target, settings.EXPORT_ALLOWED)
 
     with TemporaryDirectory() as folder:
         path = str(Path(folder) / name)
@@ -217,7 +222,7 @@ def send_email(job, tag):
         raise AirflowSkipException(f"email_to is empty for {tag}, no email")
     context = get_current_context()
     bussdate = get_bussdate(context["dag_run"], context["params"])
-    recipients = parse_recipients(email["email_to"])
+    recipients = parse_recipients(email["email_to"], settings.EMAIL_DOMAINS)
     subject = render_subject(email["email_subject"], job, tag, bussdate)
     summary = ""
     if email["email_query"]:
@@ -242,7 +247,7 @@ def send_email(job, tag):
 
 def build_dag(job):
     with DAG(
-        dag_id=job["job"],
+        dag_id=settings.DAG_PREFIX + job["job"],
         # No start_date: with one, a new DAG at once runs its last missed schedule, so generating
         # hundreds of jobs would start them all together. The 10 minutes only cover a first
         # schedule that passes while Airflow is still loading the file.

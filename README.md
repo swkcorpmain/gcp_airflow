@@ -129,11 +129,12 @@ Setelah satu tag Dataform selesai, SOPHIA bisa mengirim datanya sebagai satu fil
 | Kolom | Contoh | Isi |
 |---|---|---|
 | `export_query` | `SELECT * FROM ... WHERE bussdate = @bussdate` | Data yang di-export. **Kosong berarti tidak ada export** |
-| `export_file_name` | `sales_growth_{bussdate}.csv` | Boleh memakai `{job}`, `{tag}`, dan `{bussdate}`. Kosong berarti `{tag}_{bussdate}.csv` |
+| `export_file_name` | `sales_growth_{bussdate}.csv` | Harus berakhiran `.csv`. Boleh memakai `{job}`, `{tag}`, dan `{bussdate}`. Kosong berarti `{tag}_{bussdate}.csv` |
 | `export_gcs_path` | `gs://dist_data/dist_aw/` | Folder tujuan di GCS. Kosong berarti tidak ke GCS |
 | `export_vm_path` | `/data/dist_aw/` | Folder tujuan di VM, harus sudah ada. Kosong berarti tidak ke VM |
 
 - Kalau `export_query` terisi tetapi kedua path kosong, atau sebaliknya, task `export` berstatus `skipped`.
+- Tujuan di luar daftar `SOPHIA_EXPORT_ALLOWED` ditolak. Daftar itu diatur admin lewat config, bukan di tabel control.
 - Perubahan di empat kolom ini langsung berlaku pada run berikutnya, tanpa menunggu generator.
 - File berformat CSV UTF-8 dengan pemisah koma dan header. Kolom `ARRAY` dan `STRUCT` ditolak.
 - File dengan nama yang sama ditimpa. Di VM, file ditulis dulu sebagai `.part` lalu diganti namanya setelah lengkap, supaya tidak ada yang membaca file setengah jadi.
@@ -143,7 +144,7 @@ Setelah satu tag Dataform selesai, SOPHIA bisa mengirim datanya sebagai satu fil
 
 Airflow yang menulis filenya, bukan export bawaan BigQuery, karena BigQuery mengharuskan bucket di lokasi yang sama dengan dataset. Multi-region `ASIA` tidak mencakup Jakarta (`asia-southeast2`).
 
-Login VM dibaca dari connection Airflow `sftp_default`. Secara default Airflow **tidak** memeriksa identitas server SFTP, jadi isi juga bagian extra, dengan host key dari admin VM:
+Login VM dibaca dari connection Airflow `sftp_default`. Isi juga bagian extra dengan host key dari admin VM. Tanpa itu, SOPHIA menolak mengirim, karena identitas servernya tidak bisa dipastikan:
 
 ```json
 {"no_host_key_check": "false", "host_key": "ssh-ed25519 AAAA..."}
@@ -170,6 +171,7 @@ WHERE bussdate = @bussdate
 ORDER BY current_sales DESC
 ```
 
+- Alamat dengan domain di luar `SOPHIA_EMAIL_DOMAINS` ditolak. Daftar itu diatur admin lewat config, bukan di tabel control.
 - Perubahan di lima kolom ini langsung berlaku pada run berikutnya, tanpa menunggu generator.
 - Email dikirim oleh task `email` setelah `run` dan `export` sukses, tanpa menunggu tag lain di DAG yang sama. Kalau tag gagal, emailnya tidak dikirim. Tanpa penerima, task ini berstatus `skipped`.
 - Disclaimer adalah teks biasa. Baris baru dipertahankan, sedangkan tag HTML tampil apa adanya.
@@ -212,6 +214,9 @@ Urutan yang dipakai: environment variable, lalu `dags/sophia/config.env` (dituli
 | `SOPHIA_LOCATION` | `asia-southeast2` | Region BigQuery dan Dataform |
 | `SOPHIA_CONTROL_TABLE` | `<project>.db_sandbox.sophia_dataform_tag_control` | Tabel control |
 | `SOPHIA_LOG_TABLE` | `<project>.db_sandbox.sophia_log_migration_process` | Tabel log |
+| `SOPHIA_EXPORT_ALLOWED` | kosong | Folder yang boleh menerima export, dipisah koma, misalnya `gs://bucket/folder/,/data/folder/`. Kosong berarti semua export ditolak. Jangan isi bucket milik Composer |
+| `SOPHIA_EMAIL_DOMAINS` | kosong | Domain email yang boleh menerima notifikasi, dipisah koma. Kosong berarti semua email ditolak |
+| `SOPHIA_DAG_PREFIX` | kosong | Awalan semua nama DAG, supaya tidak bentrok dengan DAG lain |
 | `SOPHIA_EMAIL_PREVIEW_DIR` | kosong | Khusus development: simpan email sebagai file HTML di folder ini, tidak dikirim |
 | `SOPHIA_DATAFORM_REPOSITORY` | `sophia-dataform` | Repository Dataform |
 | `SOPHIA_DATAFORM_BRANCH` | `main` | Branch yang dijalankan |
@@ -292,8 +297,14 @@ Script tidak mengecek bagian ini. Minta ke admin GCP:
 ### Setelah deploy
 
 1. Isi tabel control. Kalau memakai email, isi juga kolom `email_*`, lalu buat connection `smtp_default` di Airflow. Kalau memakai export ke VM, buat connection `sftp_default`, pastikan paket `apache-airflow-providers-sftp` terpasang di Composer, dan Composer bisa menjangkau port SFTP VM.
-2. Trigger `SOPHIA_DAG_GENERATOR` dengan `dry_run` dicentang, lalu periksa daftar job di log-nya. Nama job tidak boleh sama dengan DAG lain di Composer itu.
+2. Trigger `SOPHIA_DAG_GENERATOR` dengan `dry_run` dicentang, lalu periksa daftar job di log-nya. Nama job ditambah `SOPHIA_DAG_PREFIX` tidak boleh sama dengan DAG lain di Composer itu.
 3. Aktifkan (unpause) generator. DAG hasil generate langsung aktif pada jadwal berikutnya.
+
+### Keamanan
+
+- Query di tabel control berjalan dengan izin service account Composer. Batasi siapa yang boleh mengubah tabel itu, dan beri service account akses baca hanya ke dataset yang perlu.
+- Isi `SOPHIA_EXPORT_ALLOWED` dan `SOPHIA_EMAIL_DOMAINS` sesempit mungkin.
+- CSV berisi data apa adanya. Teks yang diawali `=`, `+`, `-`, atau `@` bisa dibaca Excel sebagai formula, jadi berhati-hatilah kalau sumbernya input bebas.
 
 ### Batasan
 

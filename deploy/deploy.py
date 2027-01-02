@@ -21,7 +21,7 @@ sys.path.insert(0, str(DAGS))
 from sophia.settings import read_config  # noqa: E402
 
 REQUIRED = ["PROJECT", "LOCATION", "CONTROL_TABLE", "LOG_TABLE", "DATAFORM_REPOSITORY", "DATAFORM_BRANCH"]
-OPTIONAL = ["COMPOSER", "POKE_SECONDS", "WAIT_TIMEOUT_SECONDS"]
+OPTIONAL = ["COMPOSER", "DAG_PREFIX", "EMAIL_DOMAINS", "EXPORT_ALLOWED", "POKE_SECONDS", "WAIT_TIMEOUT_SECONDS"]
 
 # Columns SOPHIA reads. An existing table may have more.
 NEEDED = {

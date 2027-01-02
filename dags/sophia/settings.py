@@ -21,11 +21,22 @@ def _env(name, default):
     return os.environ.get(f"SOPHIA_{name}", _CONFIG.get(f"SOPHIA_{name}", default))
 
 
+def _list(name):
+    return [item.strip() for item in _env(name, "").split(",") if item.strip()]
+
+
 TIMEZONE = "Asia/Jakarta"
 PROJECT = _env("PROJECT", "sandbox-519508")
 LOCATION = _env("LOCATION", "asia-southeast2")
 CONTROL_TABLE = _env("CONTROL_TABLE", f"{PROJECT}.db_sandbox.sophia_dataform_tag_control")
 LOG_TABLE = _env("LOG_TABLE", f"{PROJECT}.db_sandbox.sophia_log_migration_process")
+
+# Set by the administrator, not in the control table: whoever edits that table must not be able to
+# send data anywhere else. Empty: nothing may be exported or mailed.
+EXPORT_ALLOWED = _list("EXPORT_ALLOWED")  # gs://bucket/folder/ and /vm/folder/
+EMAIL_DOMAINS = _list("EMAIL_DOMAINS")
+# Put before every DAG name, so a job can never replace another team's DAG.
+DAG_PREFIX = _env("DAG_PREFIX", "")
 
 # Dev only: write each email to this folder as HTML instead of sending it.
 EMAIL_PREVIEW_DIR = _env("EMAIL_PREVIEW_DIR", "")
