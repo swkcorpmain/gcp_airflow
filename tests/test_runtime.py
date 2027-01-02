@@ -39,17 +39,31 @@ class Runtime(unittest.TestCase):
         self.assertNotIn("B.wait", dag.task_ids)
         self.assertEqual(set(dag.task_group.children), {"A", "B"})
 
-    def test_each_tag_emails_after_its_own_run(self):
+    def test_each_tag_exports_then_emails(self):
         dag = build_dag({"job": "d_x", "cron": "0 8 * * *", "labels": [], "steps": [
             {"tag": "A", "depends_on": []}, {"tag": "B", "depends_on": []}]})
         for tag in "AB":
-            self.assertEqual(dag.get_task(f"{tag}.email").upstream_task_ids, {f"{tag}.run"})
+            self.assertEqual(dag.get_task(f"{tag}.export").upstream_task_ids, {f"{tag}.run"})
+            self.assertEqual(dag.get_task(f"{tag}.email").upstream_task_ids, {f"{tag}.export"})
+            self.assertEqual(dag.get_task(f"{tag}.email").trigger_rule, "none_failed")
 
-    def test_no_recipient_means_no_email(self):
-        for row in (None, {"email_to": None}, {"email_to": " "}):
-            with mock.patch.object(runtime, "_read_email", return_value=row), \
+    def test_email_and_export_are_optional(self):
+        query, path = {"export_query": "SELECT 1"}, {"export_gcs_path": "gs://b/"}
+        for task, options in ((runtime.send_email, {}), (runtime.send_email, {"email_to": None}),
+                              (runtime.export_data, {}), (runtime.export_data, query), (runtime.export_data, path)):
+            with mock.patch.object(runtime, "_read_options", return_value=options), \
                     self.assertRaises(AirflowSkipException):
-                runtime.send_email.function("d_x", "A")
+                task.function("d_x", "A")
+
+    def test_wrong_path_stops_before_querying(self):
+        options = {"export_query": "SELECT 1", "export_file_name": None,
+                   "export_gcs_path": "gs://b/", "export_vm_path": "relative"}
+        context = {"dag_run": None, "params": {"bussdate": "2026-12-31"}}
+        with mock.patch.object(runtime, "_read_options", return_value=options), \
+                mock.patch.object(runtime, "get_current_context", return_value=context), \
+                mock.patch.object(runtime, "open_bigquery") as bigquery, self.assertRaises(ValueError):
+            runtime.export_data.function("d_x", "A")
+        bigquery.assert_not_called()
 
     def test_summary_query_may_only_read(self):
         client = mock.Mock()

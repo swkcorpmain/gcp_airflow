@@ -44,6 +44,7 @@ Garis putus-putus adalah tanggung jawab proses Dataform, bukan SOPHIA. Di develo
 | `table_dependencies` | Tabel yang harus selesai dulu, misalnya `[{"dataset":"db_sandbox","table":"br_aw_customer"}]`. `[]` berarti langsung jalan |
 | `is_on_prod` | Hanya baris `TRUE` yang dibuatkan DAG |
 | `table_level`, `dataset_tag`, `env` | Label DAG di UI Airflow |
+| `export_*` | Export opsional ke GCS atau VM setelah tag selesai, lihat [Export data](#export-data) |
 | `email_*` | Email opsional setelah tag selesai, lihat [Notifikasi email](#notifikasi-email) |
 
 Kolom lain di tabel control tidak dipakai.
@@ -61,7 +62,7 @@ Akibat perubahan di tabel:
 
 Jangan mengedit file di `dags/generated/` atau menghapus DAG dari UI. Keduanya akan kembali seperti isi tabel control.
 
-Perubahan di tabel control baru berlaku setelah generator jalan pukul 19:00 WIB, kecuali kolom `email_*`. Kalau perlu segera, trigger generator secara manual.
+Perubahan di tabel control baru berlaku setelah generator jalan pukul 19:00 WIB, kecuali kolom `export_*` dan `email_*`. Kalau perlu segera, trigger generator secara manual.
 
 Untuk melihat perubahan tanpa menulis file, trigger generator dengan `dry_run` dicentang.
 
@@ -71,7 +72,7 @@ Setiap tag menjadi satu grup task yang bisa di-expand dan collapse di UI Airflow
 
 ```mermaid
 flowchart LR
-    wait["wait<br/>cek log dependencies"] --> compile["compile<br/>compile branch Dataform"] --> run["run<br/>jalankan tag, tunggu selesai"] --> email["email<br/>opsional"]
+    wait["wait<br/>cek log dependencies"] --> compile["compile<br/>compile branch Dataform"] --> run["run<br/>jalankan tag, tunggu selesai"] --> export["export<br/>opsional"] --> email["email<br/>opsional"]
     run -. "development saja" .-> logtask["log"]
 ```
 
@@ -121,6 +122,33 @@ bussdate adalah tanggal data laporan, yaitu H-1 dari jadwal DAG dalam WIB. Jadwa
 - Nilai ini dipakai untuk membaca log dan dikirim ke Dataform sebagai variabel `bussdate`.
 - Untuk tanggal lain, trigger DAG secara manual dan isi `bussdate`.
 
+## Export data
+
+Setelah satu tag Dataform selesai, SOPHIA bisa mengirim datanya sebagai satu file CSV ke Google Cloud Storage, ke folder di VM lewat SFTP, atau ke keduanya. Ini opsional dan diatur per baris di tabel control:
+
+| Kolom | Contoh | Isi |
+|---|---|---|
+| `export_query` | `SELECT * FROM ... WHERE bussdate = @bussdate` | Data yang di-export. **Kosong berarti tidak ada export** |
+| `export_file_name` | `sales_growth_{bussdate}.csv` | Boleh memakai `{job}`, `{tag}`, dan `{bussdate}`. Kosong berarti `{tag}_{bussdate}.csv` |
+| `export_gcs_path` | `gs://dist_data/dist_aw/` | Folder tujuan di GCS. Kosong berarti tidak ke GCS |
+| `export_vm_path` | `/data/dist_aw/` | Folder tujuan di VM, harus sudah ada. Kosong berarti tidak ke VM |
+
+- Kalau `export_query` terisi tetapi kedua path kosong, atau sebaliknya, task `export` berstatus `skipped`.
+- Perubahan di empat kolom ini langsung berlaku pada run berikutnya, tanpa menunggu generator.
+- File berformat CSV UTF-8 dengan pemisah koma dan header. Kolom `ARRAY` dan `STRUCT` ditolak.
+- File dengan nama yang sama ditimpa. Di VM, file ditulis dulu sebagai `.part` lalu diganti namanya setelah lengkap, supaya tidak ada yang membaca file setengah jadi.
+- Query hanya boleh satu `SELECT`, membaca paling banyak 100 GB, dan menghasilkan file paling besar sekitar 1 GB. File dibuat di disk worker Airflow.
+- Email dikirim setelah export. Kalau export gagal, email tag itu tidak dikirim, tetapi data tetap tercatat selesai dan tag lain tetap jalan.
+- Query berjalan dengan izin service account Composer, sama seperti `email_query`.
+
+Airflow yang menulis filenya, bukan export bawaan BigQuery, karena BigQuery mengharuskan bucket di lokasi yang sama dengan dataset. Multi-region `ASIA` tidak mencakup Jakarta (`asia-southeast2`).
+
+Login VM dibaca dari connection Airflow `sftp_default`. Secara default Airflow **tidak** memeriksa identitas server SFTP, jadi isi juga bagian extra, dengan host key dari admin VM:
+
+```json
+{"no_host_key_check": "false", "host_key": "ssh-ed25519 AAAA..."}
+```
+
 ## Notifikasi email
 
 Setiap selesai menjalankan satu tag Dataform, SOPHIA bisa mengirim email ke stakeholder. Ini opsional dan diatur per baris di tabel control:
@@ -143,7 +171,7 @@ ORDER BY current_sales DESC
 ```
 
 - Perubahan di lima kolom ini langsung berlaku pada run berikutnya, tanpa menunggu generator.
-- Email dikirim oleh task `email` setelah `run` sukses, tanpa menunggu tag lain di DAG yang sama. Kalau tag gagal, emailnya tidak dikirim. Tanpa penerima, task ini berstatus `skipped`.
+- Email dikirim oleh task `email` setelah `run` dan `export` sukses, tanpa menunggu tag lain di DAG yang sama. Kalau tag gagal, emailnya tidak dikirim. Tanpa penerima, task ini berstatus `skipped`.
 - Disclaimer adalah teks biasa. Baris baru dipertahankan, sedangkan tag HTML tampil apa adanya.
 - Hanya satu `SELECT` yang diterima. Query yang membaca lebih dari 10 GB ditolak.
 - Yang tampil paling banyak 50 baris. Angka desimal diberi pemisah ribuan. Untuk format lain, pakai `FORMAT()` di query.
@@ -162,6 +190,7 @@ Untuk port 465 (SSL sejak awal), centang **Disable TLS** di connection, karena p
 | [dags/sophia_dag_generator.py](dags/sophia_dag_generator.py) | DAG `SOPHIA_DAG_GENERATOR` |
 | [dags/sophia/control.py](dags/sophia/control.py) | Validasi baris control dan penulisan file DAG |
 | [dags/sophia/runtime.py](dags/sophia/runtime.py) | Isi semua DAG hasil generate: menunggu, compile, run |
+| [dags/sophia/export.py](dags/sophia/export.py) | Nama file, tujuan, dan penulisan CSV untuk export |
 | [dags/sophia/notification.py](dags/sophia/notification.py) | Isi email notifikasi |
 | [dags/sophia/settings.py](dags/sophia/settings.py) | Semua konfigurasi |
 | `dags/generated/` | Hasil generate, tidak disimpan di Git |
@@ -235,7 +264,7 @@ python3 deploy/deploy.py apply deploy/kantor.env
 
 DAG hasil generate disimpan di `dags/sophia_generated/` pada bucket. Untuk memperbarui SOPHIA, jalankan `apply` lagi.
 
-Kalau tabel control sudah ada tetapi belum punya kolom email, `check` menyatakan `GAGAL`. Tambahkan dulu, data lama tidak berubah:
+Kalau tabel control sudah ada tetapi belum punya kolom export dan email, `check` menyatakan `GAGAL`. Tambahkan dulu, data lama tidak berubah:
 
 ```sql
 ALTER TABLE `project.dataset.tabel_control`
@@ -243,7 +272,11 @@ ALTER TABLE `project.dataset.tabel_control`
   ADD COLUMN IF NOT EXISTS email_subject STRING,
   ADD COLUMN IF NOT EXISTS email_query STRING,
   ADD COLUMN IF NOT EXISTS email_disclaimer_top STRING,
-  ADD COLUMN IF NOT EXISTS email_disclaimer_bottom STRING;
+  ADD COLUMN IF NOT EXISTS email_disclaimer_bottom STRING,
+  ADD COLUMN IF NOT EXISTS export_query STRING,
+  ADD COLUMN IF NOT EXISTS export_file_name STRING,
+  ADD COLUMN IF NOT EXISTS export_gcs_path STRING,
+  ADD COLUMN IF NOT EXISTS export_vm_path STRING;
 ```
 
 ### Izin yang dibutuhkan
@@ -252,13 +285,13 @@ Script tidak mengecek bagian ini. Minta ke admin GCP:
 
 | Siapa | Izin |
 |---|---|
-| Service account Composer | BigQuery Job User di project; BigQuery Data Viewer untuk tabel control, log, dan semua tabel yang dipakai `email_query`; Dataform Editor di repository; Service Account User pada service account Dataform; tulis ke bucket Composer |
+| Service account Composer | BigQuery Job User di project; BigQuery Data Viewer untuk tabel control, log, dan semua tabel yang dipakai `email_query` dan `export_query`; Storage Object User di bucket tujuan export; Dataform Editor di repository; Service Account User pada service account Dataform; tulis ke bucket Composer |
 | Service account Dataform | BigQuery Job User di project; BigQuery Data Editor di dataset tujuan dan log; Data Viewer di dataset sumber |
 | Yang menjalankan `apply` | Membuat tabel di dataset terkait; melihat Composer; menulis ke bucket Composer |
 
 ### Setelah deploy
 
-1. Isi tabel control. Kalau memakai email, isi juga kolom `email_*`, lalu buat connection `smtp_default` di Airflow.
+1. Isi tabel control. Kalau memakai email, isi juga kolom `email_*`, lalu buat connection `smtp_default` di Airflow. Kalau memakai export ke VM, buat connection `sftp_default`, pastikan paket `apache-airflow-providers-sftp` terpasang di Composer, dan Composer bisa menjangkau port SFTP VM.
 2. Trigger `SOPHIA_DAG_GENERATOR` dengan `dry_run` dicentang, lalu periksa daftar job di log-nya. Nama job tidak boleh sama dengan DAG lain di Composer itu.
 3. Aktifkan (unpause) generator. DAG hasil generate langsung aktif pada jadwal berikutnya.
 
@@ -266,6 +299,7 @@ Script tidak mengecek bagian ini. Minta ke admin GCP:
 
 - Upload ke Composer **belum pernah dites** karena sandbox tidak punya Composer.
 - Pengiriman lewat server email kantor belum pernah dites.
+- Export baru dites ke server GCS dan SFTP tiruan, belum ke bucket dan VM sungguhan.
 - SOPHIA hanya membaca satu tabel log. Kalau Bronze dan Silver punya tabel log di project lain, bagian ini perlu dikembangkan dulu.
 - Butuh Airflow 3. Yang sudah dites hanya 3.3.
 - Proses Bronze, Silver, dan Gold harus menulis ke tabel log. Tanpa log, DAG menunggu sampai batas waktu lalu gagal.

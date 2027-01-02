@@ -30,6 +30,8 @@ NEEDED = {
         "tag": "STRING", "env": "STRING", "is_on_prod": "BOOLEAN", "table_dependencies": "STRING",
         "email_to": "STRING", "email_subject": "STRING", "email_query": "STRING",
         "email_disclaimer_top": "STRING", "email_disclaimer_bottom": "STRING",
+        "export_query": "STRING", "export_file_name": "STRING",
+        "export_gcs_path": "STRING", "export_vm_path": "STRING",
     },
     "LOG_TABLE": {
         "dataset_name": "STRING", "table_name": "STRING", "bussdate": "DATE", "process_desc": "STRING",

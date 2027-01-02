@@ -2,6 +2,7 @@
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from airflow.providers.google.cloud.hooks.bigquery import BigQueryHook
@@ -14,6 +15,7 @@ from airflow.sdk import DAG, CronTriggerTimetable, Param, TaskGroup, get_current
 from airflow.sdk.exceptions import AirflowSkipException
 
 from sophia import settings
+from sophia.export import gcs_target, render_file_name, vm_target, write_csv
 from sophia.notification import (
     MAX_ROWS,
     parse_recipients,
@@ -128,48 +130,97 @@ def simulate_log(invocation):
     write_done_log(open_bigquery(), tables, get_bussdate(context["dag_run"], context["params"]))
 
 
-def run_summary(client, query, bussdate):
-    """Run a PIC's query. It may only read, and a runaway scan is refused instead of billed."""
+def run_select(client, column, query, bussdate, max_gb):
+    """Start a PIC's query from a control table column. It may only read, and a runaway scan is refused."""
     from google.cloud import bigquery
 
     options = {
         "query_parameters": [bigquery.ScalarQueryParameter("bussdate", "DATE", bussdate)],
-        "maximum_bytes_billed": 10 * 1024**3,
+        "maximum_bytes_billed": max_gb * 1024**3,
     }
     kind = client.query(query, job_config=bigquery.QueryJobConfig(dry_run=True, **options)).statement_type
     if kind != "SELECT":
-        raise ValueError(f"email_query must be one SELECT, got {kind}")
-    result = client.query(query, job_config=bigquery.QueryJobConfig(**options)).result(max_results=MAX_ROWS + 1)
+        raise ValueError(f"{column} must be one SELECT, got {kind}")
+    return client.query(query, job_config=bigquery.QueryJobConfig(**options))
+
+
+def run_summary(client, query, bussdate):
+    result = run_select(client, "email_query", query, bussdate, max_gb=10).result(max_results=MAX_ROWS + 1)
     return [field.name for field in result.schema], [list(row.values()) for row in result]
 
 
-def _read_email(job, tag):
-    """The email columns of one control table row, or None when the row is gone."""
+def _read_options(job, tag, prefix):
+    """The control table columns starting with prefix, for one tag. Blank text becomes None.
+
+    Read at run time, so the PIC's changes need no generator run.
+    """
     from google.cloud import bigquery
 
     rows = open_bigquery().query(
-        "SELECT email_to, email_subject, email_query, email_disclaimer_top, email_disclaimer_bottom"
-        f" FROM `{settings.CONTROL_TABLE}` WHERE job = @job AND tag = @tag AND is_on_prod",
+        f"SELECT * FROM `{settings.CONTROL_TABLE}` WHERE job = @job AND tag = @tag AND is_on_prod",
         job_config=bigquery.QueryJobConfig(query_parameters=[
             bigquery.ScalarQueryParameter("job", "STRING", job),
             bigquery.ScalarQueryParameter("tag", "STRING", tag),
         ]),
     ).result()
-    return next((dict(row) for row in rows), None)
+    row = next((dict(row) for row in rows), {})
+    return {key: (value or "").strip() or None for key, value in row.items() if key.startswith(prefix)}
+
+
+def upload_gcs(path, bucket, name):
+    from airflow.providers.google.cloud.hooks.gcs import GCSHook
+
+    # Sent in parts, so a slow connection does not hit the time limit of one request.
+    GCSHook().upload(bucket, name, filename=path, mime_type="text/csv", chunk_size=32 * 1024**2)
+    print(f"exported to gs://{bucket}/{name}")
+
+
+def upload_sftp(path, target):
+    from airflow.providers.sftp.hooks.sftp import SFTPHook
+
+    with SFTPHook(ssh_conn_id="sftp_default").get_managed_conn() as sftp:
+        # Renamed when complete, so a reader never picks up half a file.
+        sftp.put(path, f"{target}.part")
+        sftp.posix_rename(f"{target}.part", target)
+    print(f"exported to VM {target}")
+
+
+@task
+def export_data(job, tag):
+    options = _read_options(job, tag, "export_")
+    gcs_path, vm_path = options.get("export_gcs_path"), options.get("export_vm_path")
+    if not options.get("export_query") or not (gcs_path or vm_path):
+        raise AirflowSkipException(f"{tag} needs export_query and at least one export path, no export")
+    context = get_current_context()
+    bussdate = get_bussdate(context["dag_run"], context["params"])
+    # Both targets are checked before anything is queried or sent.
+    name = render_file_name(options["export_file_name"], job, tag, bussdate)
+    gcs = gcs_target(gcs_path, name) if gcs_path else None
+    vm = vm_target(vm_path, name) if vm_path else None
+
+    with TemporaryDirectory() as folder:
+        path = str(Path(folder) / name)
+        result = run_select(
+            open_bigquery(), "export_query", options["export_query"], bussdate, max_gb=100
+        ).result(page_size=20_000)
+        print(f"{name}: {write_csv(path, result.schema, result)} rows, {Path(path).stat().st_size} bytes")
+        if gcs:
+            upload_gcs(path, *gcs)
+        if vm:
+            upload_sftp(path, vm)
 
 
 @task
 def send_email(job, tag):
-    # Read at run time, so the PIC's changes need no generator run.
-    email = _read_email(job, tag)
-    if not email or not (email["email_to"] or "").strip():
+    email = _read_options(job, tag, "email_")
+    if not email.get("email_to"):
         raise AirflowSkipException(f"email_to is empty for {tag}, no email")
     context = get_current_context()
     bussdate = get_bussdate(context["dag_run"], context["params"])
     recipients = parse_recipients(email["email_to"])
     subject = render_subject(email["email_subject"], job, tag, bussdate)
     summary = ""
-    if (email["email_query"] or "").strip():
+    if email["email_query"]:
         summary = render_table(*run_summary(open_bigquery(), email["email_query"], bussdate))
     finished_at = datetime.now(ZoneInfo(settings.TIMEZONE)).strftime("%Y-%m-%d %H:%M")
     body = render_body(job, tag, bussdate, finished_at, summary,
@@ -232,7 +283,10 @@ def build_dag(job):
                     },
                     **DATAFORM,
                 )
-                compiled >> run >> send_email.override(task_id="email")(job["job"], tag)
+                exported = export_data.override(task_id="export")(job["job"], tag)
+                # The email goes out once the files are there. A skipped export does not stop it.
+                email = send_email.override(task_id="email", trigger_rule="none_failed")(job["job"], tag)
+                compiled >> run >> exported >> email
                 if step["depends_on"]:
                     wait_dependencies.override(task_id="wait")(step["depends_on"]) >> compiled
                 if settings.SIMULATE_LOG:
